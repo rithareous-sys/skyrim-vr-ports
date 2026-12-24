@@ -1,26 +1,10 @@
 name: build
 on:
   push:
-    branches: [main]
+    branches: [monk-cloth]
 permissions:
   contents: write
 jobs:
-  bake:
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ilammy/msvc-dev-cmd@v1
-        with: { arch: x64 }
-      - shell: cmd
-        run: cl /nologo /std:c++20 /EHsc /O2 /DNOMINMAX test\bake.cpp d3d11.lib && bake.exe
-      - if: always()
-        shell: cmd
-        run: cl /nologo /std:c++20 /EHsc /O2 /DNOMINMAX test\wet.cpp d3d11.lib && wet.exe
-      - if: always()
-        shell: pwsh
-        run: |
-          git config user.name build-bot; git config user.email build-bot@users.noreply.github.com
-          git checkout -q --orphan build-bake; git rm -rfq --cached .; git add -f *.bmp; git commit -qm bake; git push -qf origin HEAD:build-bake
   dll:
     runs-on: windows-2022
     timeout-minutes: 120
@@ -28,8 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { dir: ksab, target: KSAB, var: KSAB_COMMONLIB_DIR }
-          - { dir: soaked, target: SoakedThrough, var: ST_COMMONLIB_DIR }
+          - { dir: monkcloth, target: MonkClothArmorVR, var: MC_COMMONLIB_DIR }
     steps:
       - uses: actions/checkout@v4
         with: { submodules: recursive }
@@ -39,6 +22,7 @@ jobs:
         with:
           path: vcpkg-cache
           key: vcpkg-${{ matrix.dir }}-1
+          restore-keys: vcpkg-ksab-
       - name: Build
         shell: pwsh
         run: |
@@ -51,14 +35,16 @@ jobs:
           $env:VCPKG_DEFAULT_BINARY_CACHE = "$pwd/vcpkg-cache"
           cmake -S ${{ matrix.dir }} -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md -DCOMMONLIB_PREBUILT=OFF "-D${{ matrix.var }}=$pwd/extern/CommonLibSSE-NG"
           if ($LASTEXITCODE) { exit 1 }
-          cmake --build build --target ${{ matrix.target }}
+          cmake --build build --target ${{ matrix.target }} 2>&1 | Tee-Object build.log
           exit $LASTEXITCODE
       - name: Publish
+        if: always()
         shell: pwsh
         run: |
           $b = "build-${{ matrix.dir }}"
           New-Item -ItemType Directory -Force out-build | Out-Null
           Get-ChildItem build -Recurse -Include ${{ matrix.target }}.dll | Copy-Item -Destination out-build/
+          if (Test-Path build.log) { Get-Content build.log -Tail 400 | Set-Content out-build/build.log.txt }
           Set-Content out-build/BUILD.txt "${{ github.sha }}"
           git config user.name build-bot; git config user.email build-bot@users.noreply.github.com
           git checkout -q --orphan $b; git rm -rfq --cached .; git add -f out-build; git commit -qm "build ${{ github.sha }}"; git push -qf origin "HEAD:$b"
