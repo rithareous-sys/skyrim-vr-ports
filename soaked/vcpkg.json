@@ -1,0 +1,23 @@
+{
+  "name": "soakedthrough",
+  "version-string": "1.2.0",
+  "builtin-baseline": "99a97de2cb371449d4fb9dc970f2ac562d689ec2",
+  "dependencies": [
+    "spdlog",
+    "fmt",
+    "directxtk",
+    "directxmath",
+    "rapidcsv",
+    "xbyak",
+    "simpleini",
+    "nlohmann-json",
+    "toml11",
+    {
+      "name": "directxtex",
+      "default-features": false,
+      "features": [
+        "dx11"
+      ]
+    }
+  ]
+}
