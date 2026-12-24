@@ -1,0 +1,63 @@
+name: posemod
+
+on:
+  push:
+    branches: [pose-mod]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-posemod-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+
+      - name: Build
+        run: cmake --build build --config Release --target PoseMod
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg-posemod/SKSE/Plugins | Out-Null
+          Copy-Item build/Release/PoseMod.dll pkg-posemod/SKSE/Plugins/
+          Copy-Item posemod/dist/PoseMod.ini pkg-posemod/SKSE/Plugins/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PoseMod
+          path: pkg-posemod/
+
+      # Commit the package to pose-mod-build so it can be fetched with git.
+      - name: Push build
+        shell: pwsh
+        run: |
+          git config user.name "build-bot"
+          git config user.email "build-bot@users.noreply.github.com"
+          $out = "out-build"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item -Recurse pkg-posemod/* $out/
+          Set-Content $out/BUILD.txt "run ${{ github.run_number }} commit ${{ github.sha }}"
+          git checkout --orphan pose-mod-build
+          git rm -rf --cached . | Out-Null
+          git add -f $out
+          git commit -m "PoseMod build ${{ github.run_number }}"
+          git push -f origin HEAD:pose-mod-build
