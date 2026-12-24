@@ -1,0 +1,85 @@
+name: holsterthrowables
+
+on:
+  push:
+    branches: [holster-throwables]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-holsterthrowables-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+
+      - name: Build
+        run: cmake --build build --config Release --target HolsterThrowables
+
+      # MCM scripts: open-source Papyrus compiler (russo-2025/papyrus-compiler), SkyUI headers in scripts/headers.
+      - name: Compile MCM scripts
+        shell: pwsh
+        run: |
+          $root = (Get-Location).Path
+          Invoke-WebRequest -Uri "https://github.com/russo-2025/papyrus-compiler/releases/download/2026.03.15/papyrus-compiler-windows.zip" -OutFile pc.zip
+          Expand-Archive pc.zip -DestinationPath pc
+          $exes = Get-ChildItem pc -Recurse -Filter *.exe
+          $exe = ($exes | Where-Object { $_.Name -like "*papyrus*" } | Select-Object -First 1)
+          if (-not $exe) { $exe = $exes | Select-Object -First 1 }
+          $pex = "$root/holsterthrowables/dist/Scripts"
+          New-Item -ItemType Directory -Force $pex | Out-Null
+          Push-Location $exe.DirectoryName
+          & $exe.FullName compile -nocache -i "$root/holsterthrowables/scripts/Source" -o $pex -h "$root/holsterthrowables/scripts/headers"
+          Pop-Location
+          foreach ($n in "HolsterThrowables_MCM", "HolsterThrowables_Native") {
+            if (-not (Test-Path "$pex/$n.pex")) { throw "$n.pex was not compiled" }
+          }
+          New-Item -ItemType Directory -Force "$pex/Source" | Out-Null
+          Copy-Item holsterthrowables/scripts/Source/*.psc "$pex/Source/"
+          Get-ChildItem $pex -Recurse
+
+      - name: Package
+        shell: pwsh
+        run: |
+          python holsterthrowables/tools/make_esp.py holsterthrowables/dist/HolsterThrowables.esp
+          Copy-Item build/Release/HolsterThrowables.dll holsterthrowables/dist/SKSE/Plugins/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HolsterThrowables
+          path: holsterthrowables/dist/
+
+      # Same convention as the other mods: the finished mod folder goes to an orphan branch.
+      - name: Push Holster Throwables build
+        if: github.ref == 'refs/heads/holster-throwables'
+        shell: pwsh
+        run: |
+          $out = "out-build"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item holsterthrowables/dist "$out/Holster Throwables" -Recurse
+          Set-Content "$out/BUILD.txt" "run ${{ github.run_number }} commit ${{ github.sha }}"
+          git config user.name "build-bot"
+          git config user.email "build-bot@users.noreply.github.com"
+          git checkout --orphan holster-throwables-build
+          git rm -rf --cached . | Out-Null
+          git add -f $out
+          git commit -m "Holster Throwables build ${{ github.run_number }}"
+          git push -f origin HEAD:holster-throwables-build
