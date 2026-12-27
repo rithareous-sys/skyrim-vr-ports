@@ -1,0 +1,53 @@
+name: lefthandedtorch
+
+on:
+  push:
+    branches: [left-handed-torch]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-lefthandedtorch-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+
+      - name: Build
+        run: cmake --build build --config Release --target LeftHandedTorch
+
+      # Same convention as the other mods: the finished mod folder goes to an orphan branch.
+      - name: Push LeftHandedTorch build
+        if: github.ref == 'refs/heads/left-handed-torch'
+        shell: pwsh
+        run: |
+          $out = "out-build/LeftHandedTorch/SKSE/Plugins"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item build/Release/LeftHandedTorch.dll $out/
+          Copy-Item lefthandedtorch/dist/LeftHandedTorch.ini $out/
+          Set-Content "out-build/BUILD.txt" "run ${{ github.run_number }} commit ${{ github.sha }}"
+          git config user.name "build-bot"
+          git config user.email "build-bot@users.noreply.github.com"
+          git checkout --orphan left-handed-torch-build
+          git rm -rf --cached . | Out-Null
+          git add -f out-build
+          git commit -m "LeftHandedTorch build ${{ github.run_number }}"
+          git push -f origin HEAD:left-handed-torch-build

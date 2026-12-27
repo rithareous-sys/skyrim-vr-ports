@@ -1,0 +1,21 @@
+{
+  "default-registry": {
+    "kind": "git",
+    "repository": "https://github.com/microsoft/vcpkg",
+    "baseline": "0e54c56a29db185d784a3afeb864b8ca822c1866"
+  },
+  "registries": [
+    {
+      "kind": "git",
+      "repository": "https://gitlab.com/colorglass/vcpkg-colorglass",
+      "baseline": "6309841a1ce770409708a67a9ba5c26c537d2937",
+      "packages": [
+        "commonlibsse-ng",
+        "commonlibsse-ng-*",
+        "rsm-*",
+        "gluino",
+        "articuno"
+      ]
+    }
+  ]
+}
