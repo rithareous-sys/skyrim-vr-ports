@@ -6,13 +6,17 @@
 // CrossbowLeverStamina
 // With Immersive Crossbow Reload VR (ICR), pulling the crossbow's cocking lever costs stamina instead of firing.
 //
-//  * The lever is ICR's control bone (CockingMechanismCtrl). ICR turns it as you pull, so this plugin reads its
-//    rotation each frame: it works with any ICR version and needs no ICR internals.
-//  * A pull is timed from the moment the lever leaves its rest position to the moment it is "fully back"
-//    (FullPull % of the bone's travel, read per crossbow mesh from ICR's own INI), while your off hand holds
-//    ICR's grab-lever button. The cost is charged then, once per pull.
-//  * Cost = StaminaPerPull x (1 + extra), where extra rises from 0 at NormalPullTime (or slower) to MaxQuickExtra %
-//    at QuickPullTime (or faster), so flicking the lever back costs more than guiding it.
+//  * ICR 1.0.6 (checked byte for byte at startup): the plugin hooks the one spot where ICR moves the lever to
+//    follow your hand, so the lever has to be guided all the way back:
+//      - it can't move faster than MinPullTime for its whole travel, so a flick can't throw it back,
+//      - if your real hand gets SlipDistance away from the handle, you lose the grip and the lever springs back
+//        (let go of the trigger and grab it again),
+//      - while you hold it your hand is drawn on the handle, and a bow-string tension sound plays during the pull.
+//    The cost is charged the moment ICR cocks the crossbow, timed from when the lever left its rest position.
+//  * Other ICR versions: no hook. The lever is ICR's control bone (CockingMechanismCtrl); its rotation is read each
+//    frame to time pulls (FullPull % of the bone's travel, from ICR's INI) while ICR's grab-lever button is held.
+//  * Cost = StaminaPerPull x (1 + extra): MaxQuickExtra % (default +100%, i.e. double) for pulls faster than
+//    QuickPullTime, none at NormalPullTime or slower, a smooth ramp between (none when the two are equal).
 //  * Other crossbow stamina costs are taken out: Blade and Blunt's "crossbow fired" drain (cast on every shot,
 //    its cost set by B&B's perks) and the stamina part of its "crossbow drawn" spell lose their stamina effects
 //    in memory at load. NPCs keep theirs. Nothing in B&B's files changes.
@@ -20,7 +24,7 @@
 
 namespace
 {
-    constexpr auto kVersion = "1.0.0";
+    constexpr auto kVersion = "1.1.0";
     const std::filesystem::path kIniPath{ "Data/SKSE/Plugins/CrossbowLeverStamina.ini" };
     const std::filesystem::path kICRIniPath{ "Data/SKSE/Plugins/ImmersiveCrossbowReloadVR.ini" };
     constexpr std::uint32_t     kMcmQuest = 0x800;  // in CrossbowLeverStamina.esp (tools/make_esp.py)
@@ -61,10 +65,15 @@ namespace
     struct Settings
     {
         bool  enabled = true;
-        float staminaPerPull = 15.0f;   // a normal-speed pull
-        float maxQuickExtra = 50.0f;    // % added for the quickest pulls (0-50)
-        float normalPullTime = 0.8f;    // seconds: this slow or slower = no extra
-        float quickPullTime = 0.25f;    // seconds: this fast or faster = all of the extra
+        float staminaPerPull = 30.0f;   // a normal-speed pull
+        float maxQuickExtra = 100.0f;   // % added for quick pulls (0-100; 100 = double)
+        float quickPullTime = 0.25f;    // seconds: faster than this = all of the extra
+        float normalPullTime = 0.25f;   // seconds: this slow or slower = no extra (equal to quick = a hard step)
+        bool  guide = true;             // ICR 1.0.6: the hand has to guide the lever all the way back
+        float minPullTime = 0.15f;      // seconds: the lever's top speed, for its whole travel
+        float slipDistance = 8.0f;      // game units the real hand may get from the handle before the grip slips
+        bool  snapHand = true;          // draw the hand on the handle while holding the lever
+        bool  tensionSound = true;      // bow-string tension sound while pulling
         float fullPull = 90.0f;         // % of the lever's travel that counts as fully back
         bool  requireGrab = true;       // only pulls made while the off hand holds ICR's lever button
         bool  removeOtherCosts = true;  // Blade and Blunt's crossbow stamina costs
@@ -105,9 +114,14 @@ namespace
         g_options = {
             { "enabled", 'b', &s.enabled, 0, 1 },
             { "staminaperpull", 'f', &s.staminaPerPull, 0, 200 },
-            { "maxquickextra", 'f', &s.maxQuickExtra, 0, 50 },
-            { "normalpulltime", 'f', &s.normalPullTime, 0.05f, 5 },
+            { "maxquickextra", 'f', &s.maxQuickExtra, 0, 100 },
             { "quickpulltime", 'f', &s.quickPullTime, 0.01f, 5 },
+            { "normalpulltime", 'f', &s.normalPullTime, 0.01f, 5 },
+            { "guide", 'b', &s.guide, 0, 1 },
+            { "minpulltime", 'f', &s.minPullTime, 0.03f, 1 },
+            { "slipdistance", 'f', &s.slipDistance, 2, 30 },
+            { "snaphand", 'b', &s.snapHand, 0, 1 },
+            { "tensionsound", 'b', &s.tensionSound, 0, 1 },
             { "fullpull", 'f', &s.fullPull, 50, 100 },
             { "requiregrab", 'b', &s.requireGrab, 0, 1 },
             { "removeothercosts", 'b', &s.removeOtherCosts, 0, 1 },
@@ -174,8 +188,9 @@ namespace
             }
         }
         const auto& s = g_settings;
-        logger::info("Settings: enabled {} stamina/pull {:g} quick extra up to {:g}% normal {:g}s quick {:g}s full pull {:g}% requireGrab {} removeOtherCosts {} showPulls {} leftHanded {}",
-            s.enabled, s.staminaPerPull, s.maxQuickExtra, s.normalPullTime, s.quickPullTime, s.fullPull, s.requireGrab, s.removeOtherCosts, s.showPulls, s.leftHandedMode);
+        logger::info("Settings: enabled {} stamina/pull {:g}, +{:g}% under {:g}s (none from {:g}s), guide {} (top speed {:g}s, slip {:g}), snapHand {} tension {} removeOtherCosts {} showPulls {} leftHanded {}",
+            s.enabled, s.staminaPerPull, s.maxQuickExtra, s.quickPullTime, std::max(s.normalPullTime, s.quickPullTime), s.guide, s.minPullTime, s.slipDistance, s.snapHand,
+            s.tensionSound, s.removeOtherCosts, s.showPulls, s.leftHandedMode);
     }
 
     // Rewrites key=value lines in the INI, keeping comments; adds missing keys at the end.
@@ -427,7 +442,226 @@ namespace
 
     bool GrabHeld() { return (g_offPressed.load() & g_grabBit) != 0; }
 
-    // ---------------------------------------------------------------- lever tracking
+    // ---------------------------------------------------------------- ICR 1.0.6: guided lever
+    // ICR keeps the lever's progress (0..100) in curLeverProgress. While the lever is grabbed, its AnimationHookFunc
+    // sets progress = min(100, max(old - 5, target)) each frame, target coming from the hand's angle around the lever
+    // pivot, so the lever jumps straight to wherever the hand points (a flick throws it back). At 100 it sets
+    // leverPulled and the crossbow is cocked. The store of that value (RVA 0x10A22, 24 bytes, ending in a jump to
+    // 0x10A9D, where only xmm2 and non-volatile registers are live) is redirected through FilterLever.
+    struct ICR106
+    {
+        bool           ok = false;
+        bool           hooked = false;
+        float*         progress = nullptr;      // curLeverProgress
+        std::uint8_t*  grabbed = nullptr;       // leverGrabbed
+        std::uint8_t*  pulled = nullptr;        // leverPulled (cocked)
+        const float*   handle = nullptr;        // currentLeverPos (x, y, z after a 4-byte lock)
+        std::string    status = "Immersive Crossbow Reload not checked yet.";
+    } g_icr;
+
+    constexpr std::uint32_t kICR106ImageSize = 0xA5000;
+    constexpr std::uintptr_t kPatchRva = 0x10A22, kReturnRva = 0x10A9D;
+    constexpr std::uint8_t   kPatchBytes[24] = { 0x0F, 0x28, 0xD0, 0xF3, 0x0F, 0x5D, 0xD5, 0xF3, 0x0F, 0x11, 0x15, 0x77, 0x29, 0x08, 0x00, 0xF2, 0x44,
+          0x0F, 0x10, 0x6C, 0x24, 0x50, 0xEB, 0x63 };
+
+    RE::NiAVObject* OffWand(RE::PlayerCharacter* p)
+    {
+        return p ? *reinterpret_cast<RE::NiAVObject**>(reinterpret_cast<std::uintptr_t>(p) + 0x4E0) : nullptr;  // as ICR reads it
+    }
+
+    RE::NiPoint3 HandlePos() { return { g_icr.handle[0], g_icr.handle[1], g_icr.handle[2] }; }
+
+    std::atomic<bool> g_slipped{ false };
+    std::atomic<float> g_slipDist{ 0.0f };
+
+    // Called from inside ICR, once per frame while the lever is grabbed, with the progress ICR is about to store.
+    float FilterLever(float a_proposed)
+    {
+        static auto last = Clock::now();
+        const auto  now = Clock::now();
+        const float dt = std::clamp(std::chrono::duration<float>(now - last).count(), 0.0f, 0.05f);
+        last = now;
+        const float old = *g_icr.progress;
+        if (!g_settings.enabled || !g_settings.guide || a_proposed <= old) return a_proposed;  // going back: as ICR does
+
+        auto p = RE::PlayerCharacter::GetSingleton();
+        if (auto wand = OffWand(p)) {
+            const auto h = HandlePos();
+            const float dist = wand->world.translate.GetDistance(h);
+            if (h.x != 0.0f || h.y != 0.0f || h.z != 0.0f) {
+                if (dist > g_settings.slipDistance) {
+                    *g_icr.grabbed = 0;  // grip lost: ICR lets the lever go (re-press the trigger to grab it again)
+                    g_slipDist = dist;
+                    g_slipped = true;
+                    return old;
+                }
+            }
+        }
+        const float step = 100.0f * dt / std::max(g_settings.minPullTime, 0.02f);
+        return std::min(a_proposed, old + step);
+    }
+
+    void InstallICRHook()
+    {
+        const auto base = win::ModuleBase(L"ImmersiveCrossbowReloadVR.dll");
+        if (!base) {
+            g_icr.status = "Immersive Crossbow Reload is not loaded.";
+            logger::warn("{}", g_icr.status);
+            return;
+        }
+        const auto size = win::ModuleImageSize(base);
+        if (size != kICR106ImageSize || std::memcmp(reinterpret_cast<const void*>(base + kPatchRva), kPatchBytes, sizeof(kPatchBytes)) != 0) {
+            g_icr.status = std::format("ICR build not recognised (image size {:#x}): no guiding, pulls timed from the lever bone.", size);
+            logger::warn("{}", g_icr.status);
+            return;
+        }
+        g_icr.progress = reinterpret_cast<float*>(base + 0x933A8);
+        g_icr.grabbed = reinterpret_cast<std::uint8_t*>(base + 0x9351A);
+        g_icr.pulled = reinterpret_cast<std::uint8_t*>(base + 0x93551);
+        g_icr.handle = reinterpret_cast<const float*>(base + 0x96564);
+        g_icr.ok = true;
+
+        // stub: xmm2 = min(xmm0, xmm5) as ICR does; xmm2 = FilterLever(xmm2); store; reload xmm13 as ICR does; jump back.
+        std::vector<std::uint8_t> c;
+        auto put = [&](std::initializer_list<std::uint8_t> b) { c.insert(c.end(), b); };
+        auto put64 = [&](std::uint64_t v) {
+            for (int i = 0; i < 8; ++i) c.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
+        };
+        put({ 0x0F, 0x28, 0xD0 });              // movaps xmm2, xmm0
+        put({ 0xF3, 0x0F, 0x5D, 0xD5 });        // minss  xmm2, xmm5
+        put({ 0x48, 0x83, 0xEC, 0x20 });        // sub    rsp, 0x20
+        put({ 0x0F, 0x28, 0xC2 });              // movaps xmm0, xmm2
+        put({ 0x48, 0xB8 });                    // mov    rax, FilterLever
+        put64(reinterpret_cast<std::uint64_t>(&FilterLever));
+        put({ 0xFF, 0xD0 });                    // call   rax
+        put({ 0x48, 0x83, 0xC4, 0x20 });        // add    rsp, 0x20
+        put({ 0x0F, 0x28, 0xD0 });              // movaps xmm2, xmm0
+        put({ 0x48, 0xB8 });                    // mov    rax, &curLeverProgress
+        put64(base + 0x933A8);
+        put({ 0xF3, 0x0F, 0x11, 0x10 });        // movss  [rax], xmm2
+        put({ 0xF2, 0x44, 0x0F, 0x10, 0x6C, 0x24, 0x50 });  // movsd xmm13, [rsp+0x50]
+        put({ 0xFF, 0x25, 0x00, 0x00, 0x00, 0x00 });        // jmp    [rip]
+        put64(base + kReturnRva);
+
+        auto stub = static_cast<std::uint8_t*>(win::AllocExec(c.size()));
+        if (!stub) {
+            g_icr.status = "ICR 1.0.6 found, but the lever hook could not be made: no guiding.";
+            logger::error("{}", g_icr.status);
+            return;
+        }
+        std::memcpy(stub, c.data(), c.size());
+        std::uint8_t jmp[24];
+        std::memset(jmp, 0x90, sizeof(jmp));
+        jmp[0] = 0xFF;  // jmp [rip]
+        jmp[1] = 0x25;
+        std::memset(jmp + 2, 0, 4);
+        const auto target = reinterpret_cast<std::uint64_t>(stub);
+        std::memcpy(jmp + 6, &target, 8);
+        if (!win::WriteCode(base + kPatchRva, jmp, sizeof(jmp))) {
+            g_icr.status = "ICR 1.0.6 found, but its code could not be patched: no guiding.";
+            logger::error("{}", g_icr.status);
+            return;
+        }
+        g_icr.hooked = true;
+        g_icr.status = "ICR 1.0.6: the lever has to be guided back.";
+        logger::info("ICR 1.0.6 found at {:#x}: lever hook installed", base);
+    }
+
+    // ---------------------------------------------------------------- tension sound and hand snap
+    RE::BSSoundHandle g_tension;
+    bool              g_tensionOn = false;
+    constexpr RE::FormID kBowPullLoop = 0x0003D9AF;  // Skyrim.esm WPNBowPullLPMSD (bow string tension loop)
+
+    void StartTension(RE::NiAVObject* a_at)
+    {
+        if (!g_settings.tensionSound || g_tensionOn) return;
+        auto snd = RE::TESForm::LookupByID<RE::BGSSoundDescriptorForm>(kBowPullLoop);
+        auto audio = RE::BSAudioManager::GetSingleton();
+        if (!snd || !audio) return;
+        g_tension = RE::BSSoundHandle{};
+        if (!audio->BuildSoundDataFromDescriptor(g_tension, snd)) return;
+        if (a_at) g_tension.SetObjectToFollow(a_at);
+        g_tension.Play();
+        g_tensionOn = true;
+    }
+
+    void StopTension()
+    {
+        if (!g_tensionOn) return;
+        g_tensionOn = false;
+        if (g_tension.IsValid()) g_tension.FadeOutAndRelease(60);
+    }
+
+    // Draw the off hand where it would be with the controller on the handle (the controller itself is untouched,
+    // so ICR still follows your real hand).
+    void SnapHand(RE::PlayerCharacter* p)
+    {
+        auto wand = OffWand(p);
+        if (!wand) return;
+        const auto delta = HandlePos() - wand->world.translate;
+        if (delta.Length() > 40.0f) return;
+        static const RE::BSFixedString kLeft("NPC L Hand [LHnd]"), kRight("NPC R Hand [RHnd]");
+        for (bool first : { false, true }) {
+            auto root = p->Get3D(first);
+            auto hand = root ? root->GetObjectByName(OffIsLeft() ? kLeft : kRight) : nullptr;
+            if (!hand || !hand->parent) continue;
+            const auto& pw = hand->parent->world;
+            const auto  want = hand->world.translate + delta;
+            const float scale = pw.scale != 0.0f ? pw.scale : 1.0f;
+            hand->local.translate = pw.rotate.Transpose() * (want - pw.translate) / scale;
+            RE::NiUpdateData ud{ 0.0f, RE::NiUpdateData::Flag::kNone };
+            hand->Update(ud);
+        }
+    }
+
+    // ---------------------------------------------------------------- pull tracking with ICR 1.0.6
+    struct GuidedPull
+    {
+        bool  started = false;   // grabbed and moving off its rest position
+        float leftRestAt = 0.0f;
+        bool  pulled = false;    // ICR's leverPulled last frame
+        bool  grabbed = false;
+    } g_guided;
+
+    float Now();
+    void  ChargePull(RE::PlayerCharacter* p, float a_seconds);
+
+    void TrackGuided(RE::PlayerCharacter* p)
+    {
+        const float now = Now();
+        const float progress = *g_icr.progress;
+        const bool  grabbed = *g_icr.grabbed != 0;
+        const bool  pulled = *g_icr.pulled != 0;
+
+        if (g_slipped.exchange(false)) {
+            StopTension();
+            g_guided.started = false;
+            logger::info("Lever grip slipped (hand {:.1f} from the handle, at {:.0f}%)", g_slipDist.load(), progress);
+            if (g_settings.showPulls) RE::DebugNotification("Lost your grip on the lever");
+        }
+        if (progress <= 2.0f) {
+            g_guided.leftRestAt = now;
+            g_guided.started = false;
+            StopTension();
+        } else if (grabbed && !pulled && !g_guided.started) {
+            g_guided.started = true;
+            StartTension(OffWand(p));
+        }
+        if (g_tensionOn && g_tension.IsValid()) g_tension.SetFrequency(0.9f + 0.25f * std::clamp(progress / 100.0f, 0.0f, 1.0f));
+        if (!grabbed && !pulled) StopTension();
+
+        if (pulled && !g_guided.pulled) {  // ICR just cocked the crossbow
+            StopTension();
+            if (g_guided.started) ChargePull(p, now - g_guided.leftRestAt);
+            g_guided.started = false;
+        }
+        if (grabbed && g_settings.snapHand && g_settings.enabled) SnapHand(p);
+        if (g_settings.logging && grabbed != g_guided.grabbed) logger::info("Lever {} at {:.0f}%", grabbed ? "grabbed" : "let go", progress);
+        g_guided.pulled = pulled;
+        g_guided.grabbed = grabbed;
+    }
+
+    // ---------------------------------------------------------------- lever tracking (other ICR versions)
     float AngleDeg(const RE::NiMatrix3& a, const RE::NiMatrix3& b)
     {
         // angle of a * b^T
@@ -480,13 +714,14 @@ namespace
     float PullCost(float a_seconds)
     {
         const auto& s = g_settings;
-        float quick = 0.0f;
-        const float span = s.normalPullTime - s.quickPullTime;
-        if (span <= 0.001f)
-            quick = a_seconds <= s.normalPullTime ? 1.0f : 0.0f;
-        else
-            quick = std::clamp((s.normalPullTime - a_seconds) / span, 0.0f, 1.0f);
-        return s.staminaPerPull * (1.0f + quick * std::clamp(s.maxQuickExtra, 0.0f, 50.0f) / 100.0f);
+        const float quickT = s.quickPullTime;
+        const float normalT = std::max(s.normalPullTime, quickT);
+        float       quick = 0.0f;
+        if (a_seconds < quickT)
+            quick = 1.0f;
+        else if (a_seconds < normalT)
+            quick = (normalT - a_seconds) / (normalT - quickT);
+        return s.staminaPerPull * (1.0f + quick * std::clamp(s.maxQuickExtra, 0.0f, 100.0f) / 100.0f);
     }
 
     void ChargePull(RE::PlayerCharacter* p, float a_seconds)
@@ -500,8 +735,11 @@ namespace
         if (g_settings.showPulls) RE::DebugNotification(std::format("Lever pull {:.2f} s: {:.0f} stamina", a_seconds, cost).c_str());
     }
 
+    void StopTension();
+
     void ResetLevers()
     {
+        StopTension();
         for (auto& l : g_levers) l = Lever{};
         g_weapon = nullptr;
         g_refind = 0;
@@ -590,6 +828,12 @@ namespace
         auto weapon = EquippedCrossbow(p);
         if (!weapon) {
             if (g_weapon) ResetLevers();
+            StopTension();
+            return;
+        }
+        if (g_icr.ok) {
+            g_weapon = weapon;
+            TrackGuided(p);
             return;
         }
         const auto& spec = SpecFor(weapon);
@@ -669,6 +913,8 @@ namespace
 
     RE::BSFixedString POtherStatus(RE::StaticFunctionTag*) { return g_otherStatus.c_str(); }
 
+    RE::BSFixedString PICRStatus(RE::StaticFunctionTag*) { return g_icr.status.c_str(); }
+
     RE::BSFixedString PLeverStatus(RE::StaticFunctionTag*)
     {
         auto p = RE::PlayerCharacter::GetSingleton();
@@ -692,6 +938,7 @@ namespace
         a_vm->RegisterFunction("CostAt"sv, cls, PCostAt);
         a_vm->RegisterFunction("LastPull"sv, cls, PLastPull);
         a_vm->RegisterFunction("OtherStatus"sv, cls, POtherStatus);
+        a_vm->RegisterFunction("ICRStatus"sv, cls, PICRStatus);
         a_vm->RegisterFunction("LeverStatus"sv, cls, PLeverStatus);
         return true;
     }
@@ -745,7 +992,7 @@ namespace
             logger::info("Connected to HIGGS build {}", g_higgs->GetBuildNumber());
             g_higgs->AddPostVrikPostHiggsCallback(Tick);
             g_vr->RegisterForControllerState(g_handle, 0, OnControllerState);
-            if (!win::ModuleBase(L"ImmersiveCrossbowReloadVR.dll")) logger::warn("Immersive Crossbow Reload VR is not loaded: there is no lever to pull");
+            InstallICRHook();
             break;
         case SKSE::MessagingInterface::kDataLoaded:
             LoadICRIni();

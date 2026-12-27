@@ -1,5 +1,7 @@
 #include "Win.h"
 
+#include <cstring>
+
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -45,5 +47,21 @@ namespace win
     {
         auto nt = NtHeaders(a_base);
         return nt ? nt->FileHeader.TimeDateStamp : 0;
+    }
+
+    void* AllocExec(std::size_t a_size)
+    {
+        return VirtualAlloc(nullptr, a_size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    }
+
+    bool WriteCode(std::uintptr_t a_addr, const void* a_bytes, std::size_t a_size)
+    {
+        DWORD old = 0;
+        auto  p = reinterpret_cast<void*>(a_addr);
+        if (!VirtualProtect(p, a_size, PAGE_EXECUTE_READWRITE, &old)) return false;
+        std::memcpy(p, a_bytes, a_size);
+        VirtualProtect(p, a_size, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), p, a_size);
+        return true;
     }
 }

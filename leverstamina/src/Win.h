@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -15,4 +16,8 @@ namespace win
     std::uint32_t ModuleImageSize(std::uintptr_t a_base);
     // PE TimeDateStamp of the module, or 0.
     std::uint32_t ModuleTimestamp(std::uintptr_t a_base);
+    // a_size bytes of executable memory (read/write/execute), or nullptr.
+    void* AllocExec(std::size_t a_size);
+    // Copies bytes over code (makes the page writable for the copy).
+    bool WriteCode(std::uintptr_t a_addr, const void* a_bytes, std::size_t a_size);
 }

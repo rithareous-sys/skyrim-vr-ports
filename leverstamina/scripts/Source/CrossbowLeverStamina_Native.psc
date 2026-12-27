@@ -9,4 +9,5 @@ Function ResetAll() global native
 float Function CostAt(float afSeconds) global native
 string Function LastPull() global native
 string Function OtherStatus() global native
+string Function ICRStatus() global native
 string Function LeverStatus() global native
