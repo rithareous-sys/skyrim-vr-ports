@@ -1,7 +1,7 @@
-# Holster Throwables (Skyrim VR)
+# Crossbow Lever Stamina (Skyrim VR)
 
-SKSE plugin, plugin builder and MCM scripts for Holster Throwables (moved here from the private Skyrim-VR-Haptics repo
-to build). Molotovs, caltrop pouches and a single-use crossbow sentry in five metal tiers, drawn from VRIK holsters
-into the off hand with HIGGS. The meshes are not in this repo.
+SKSE plugin + MCM for Immersive Crossbow Reload VR: pulling the crossbow's cocking lever costs stamina instead of firing.
+A quick (flicked) pull costs up to +50% more than a guided one; the times that count as normal and quick are set in the MCM.
+Other crossbow stamina costs (Blade and Blunt's drain on every shot) are taken out in memory at load.
 
-Needs Skyrim VR, SKSEVR, VR Address Library, HIGGS, VRIK, ESL support for VR, SkyUI (MCM). Ordinator optional.
+Source in `leverstamina/`. Built by `.github/workflows/leverstamina.yml`; the finished mod folder goes to the `lever-stamina-build` branch.
